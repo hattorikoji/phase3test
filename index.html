@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phaser 3 – Mobile friendly</title>
+
+  <!-- モバイル向け: 拡大禁止 & セーフエリア対応 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
+
+  <!-- Phaser 3（3.6.0 を使用） -->
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.js"></script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: #000;
+      /* iOS Safariの画面スクロール/ジェスチャでゲームが止まるのを防ぐ */
+      touch-action: none;
+      overscroll-behavior: none;
+    }
+    #game-root {
+      width: 100vw;
+      height: 100vh;
+    }
+    /* 操作ゾーンの見える化（必要なら透明度を 0 に） */
+    .hud-hint {
+      position: absolute;
+      pointer-events: none;
+      left: 0; top: 0; right: 0; bottom: 0;
+    }
+  </style>
+</head>
+<body>
+<div id="game-root"></div>
+
+<script>
+  // 画面サイズはデバイスにフィットさせる
+  var config = {
+    type: Phaser.AUTO,
+    parent: 'game-root',
+    width: 800,
+    height: 600,
+    scale: {
+      mode: Phaser.Scale.FIT,
+      autoCenter: Phaser.Scale.CENTER_BOTH
+    },
+    physics: {
+      default: 'arcade',
+      arcade: {
+        gravity: { y: 300 },
+        debug: false
+      }
+    },
+    scene: { preload, create, update }
+  };
+
+  var player, stars, bombs, platforms, cursors;
+  var score = 0, gameOver = false, scoreText;
+
+  // タッチ操作フラグ
+  var moveLeft = false;
+  var moveRight = false;
+  var jumpPressed = false;
+
+  var game = new Phaser.Game(config);
+
+  function preload () {
+    this.load.image('sky', 'assets/sky.png');
+    this.load.image('ground', 'assets/platform.png');
+    this.load.image('star', 'assets/star.png');
+    this.load.image('bomb', 'assets/bomb.png');
+    this.load.spritesheet('dude', 'assets/dude.png', { frameWidth: 32, frameHeight: 48 });
+  }
+
+  function create () {
+    this.add.image(400, 300, 'sky');
+
+    platforms = this.physics.add.staticGroup();
+    platforms.create(400, 568, 'ground').setScale(2).refreshBody();
+    platforms.create(600, 400, 'ground');
+    platforms.create(50, 250, 'ground');
+    platforms.create(750, 220, 'ground');
+
+    player = this.physics.add.sprite(100, 450, 'dude');
+    player.setBounce(0.2);
+    player.setCollideWorldBounds(true);
+
+    this.anims.create({ key: 'left', frames: this.anims.generateFrameNumbers('dude', { start: 0, end: 3 }), frameRate: 10, repeat: -1 });
+    this.anims.create({ key: 'turn', frames: [ { key: 'dude', frame: 4 } ], frameRate: 20 });
+    this.anims.create({ key: 'right', frames: this.anims.generateFrameNumbers('dude', { start: 5, end: 8 }), frameRate: 10, repeat: -1 });
+
+    // キーボード（PCブラウザ用）も従来通り有効
+    cursors = this.input.keyboard.createCursorKeys();
+
+    stars = this.physics.add.group({
+      key: 'star',
+      repeat: 11,
+      setXY: { x: 12, y: 0, stepX: 70 }
+    });
+    stars.children.iterate(function (child) {
+      child.setBounceY(Phaser.Math.FloatBetween(0.4, 0.8));
+    });
+
+    bombs = this.physics.add.group();
+    scoreText = this.add.text(16, 16, 'Score: 0', { fontSize: '32px', fill: '#000' });
+
+    this.physics.add.collider(player, platforms);
+    this.physics.add.collider(stars, platforms);
+    this.physics.add.collider(bombs, platforms);
+    this.physics.add.overlap(player, stars, collectStar, null, this);
+    this.physics.add.collider(player, bombs, hitBomb, null, this);
+
+    // --- ここから iOS/タッチ対策 ------------------------
+
+    // マルチタッチ対応（デフォ1本＋2本追加＝合計3本）
+    this.input.addPointer(2);
+
+    // 画面サイズを取得（スケール前の仮想座標）
+    var W = this.scale.width;
+    var H = this.scale.height;
+
+    // 左・右・ジャンプのタッチゾーンを下部に配置
+    // レイアウト：下部40%を操作域にし、左40%:左移動、中央20%:ジャンプ、右40%:右移動
+    var controlHeight = H * 0.40;
+    var yTop = H - controlHeight;
+
+    createTouchZone(this, 0, yTop, W * 0.4, controlHeight,
+      () => { moveLeft = true; }, () => { moveLeft = false; });
+
+    createTouchZone(this, W * 0.6, yTop, W * 0.4, controlHeight,
+      () => { moveRight = true; }, () => { moveRight = false; });
+
+    createTouchZone(this, W * 0.4, yTop, W * 0.2, controlHeight,
+      () => { jumpPressed = true; }, () => { jumpPressed = false; });
+
+    // 目安用の薄いガイド（消したければ alpha=0）
+    var g = this.add.graphics().setScrollFactor(0);
+    g.fillStyle(0xffffff, 0.08);
+    g.fillRect(0, yTop, W * 0.4, controlHeight);       // left
+    g.fillRect(W * 0.6, yTop, W * 0.4, controlHeight); // right
+    g.fillStyle(0xffffff, 0.12);
+    g.fillRect(W * 0.4, yTop, W * 0.2, controlHeight); // jump
+
+    // 端末回転・リサイズ時に当たり判定も更新
+    this.scale.on('resize', (gameSize) => {
+      // ここでは簡略化のため再配置は省略
+      //（FITスケールなので相対配置のまま問題なく使えます）
+    });
+
+    // --- iOS/タッチ対策 ここまで ------------------------
+  }
+
+  function update () {
+    if (gameOver) return;
+
+    // 入力を統合：キーボード or タッチ
+    var left = (cursors.left && cursors.left.isDown) || moveLeft;
+    var right = (cursors.right && cursors.right.isDown) || moveRight;
+    var up = (cursors.up && cursors.up.isDown) || jumpPressed;
+
+    if (left && !right) {
+      player.setVelocityX(-160);
+      player.anims.play('left', true);
+    } else if (right && !left) {
+      player.setVelocityX(160);
+      player.anims.play('right', true);
+    } else {
+      player.setVelocityX(0);
+      player.anims.play('turn');
+    }
+
+    if (up && player.body.touching.down) {
+      player.setVelocityY(-330);
+      // 連打防止：ジャンプゾーンは“押しっぱなしで連続ジャンプ”しないよう、1回で消費
+      jumpPressed = false;
+    }
+  }
+
+  function createTouchZone(scene, x, y, w, h, onDown, onUp) {
+    // 透明のインタラクティブゾーン（UI画像があれば差し替え可）
+    var zone = scene.add.zone(x, y, w, h).setOrigin(0).setInteractive();
+
+    // pointerdown で押下フラグON、up/out/cancel でOFF
+    function upAll() { onUp && onUp(); zone._isDown = false; }
+    zone.on('pointerdown', function () { onDown && onDown(); zone._isDown = true; });
+    zone.on('pointerup', upAll);
+    zone.on('pointerupoutside', upAll);
+    zone.on('pointerout', upAll);
+    zone.on('pointercancel', upAll);
+
+    return zone;
+  }
+
+  function collectStar (player, star) {
+    star.disableBody(true, true);
+
+    score += 10;
+    scoreText.setText('Score: ' + score);
+
+    if (stars.countActive(true) === 0) {
+      stars.children.iterate(function (child) {
+        child.enableBody(true, child.x, 0, true, true);
+      });
+
+      var x = (player.x < 400) ? Phaser.Math.Between(400, 800) : Phaser.Math.Between(0, 400);
+      var bomb = bombs.create(x, 16, 'bomb');
+      bomb.setBounce(1);
+      bomb.setCollideWorldBounds(true);
+      bomb.setVelocity(Phaser.Math.Between(-200, 200), 20);
+      bomb.allowGravity = false;
+    }
+  }
+
+  function hitBomb (player, bomb) {
+    this.physics.pause();
+    player.setTint(0xff0000);
+    player.anims.play('turn');
+    gameOver = true;
+  }
+</script>
+</body>
+</html>
